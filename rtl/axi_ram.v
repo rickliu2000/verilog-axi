@@ -89,6 +89,7 @@ module axi_ram #
 parameter VALID_ADDR_WIDTH = ADDR_WIDTH;
 parameter WORD_WIDTH = STRB_WIDTH;
 parameter WORD_SIZE = DATA_WIDTH/WORD_WIDTH;
+localparam WORD_ADDR_BITS = $clog2(WORD_WIDTH);
 
 // bus width assertions
 initial begin
@@ -151,6 +152,26 @@ wire [VALID_ADDR_WIDTH-1:0] s_axi_awaddr_valid = s_axi_awaddr >> (ADDR_WIDTH - V
 wire [VALID_ADDR_WIDTH-1:0] s_axi_araddr_valid = s_axi_araddr >> (ADDR_WIDTH - VALID_ADDR_WIDTH);
 wire [VALID_ADDR_WIDTH-1:0] read_addr_valid = read_addr_reg >> (ADDR_WIDTH - VALID_ADDR_WIDTH);
 wire [VALID_ADDR_WIDTH-1:0] write_addr_valid = write_addr_reg >> (ADDR_WIDTH - VALID_ADDR_WIDTH);
+// AXI read lane placement: a read of size 2^ARSIZE at ARADDR returns the
+// requested bytes on the byte lanes selected by ARADDR[WORD_ADDR_BITS-1:0]
+// (i.e. inside the aligned DATA_WIDTH/8-byte word that contains ARADDR).
+// Every read returns the aligned word on the active lanes selected by the
+// beat address/size; inactive lanes are driven to zero.  This is the
+// standard AXI narrow-transfer lane rule (bytes outside the address/size
+// window are don't-care for the master), and it keeps the slave honest:
+// a master that drops ARADDR low bits or requests the wrong ARSIZE no
+// longer gets the dropped lanes for free.
+wire [VALID_ADDR_WIDTH-1:0] read_addr_word =
+    {read_addr_valid[VALID_ADDR_WIDTH-1:WORD_ADDR_BITS], {WORD_ADDR_BITS{1'b0}}};
+wire [WORD_WIDTH-1:0] rd_lane_span =
+    {WORD_WIDTH{1'b1}} >> (WORD_WIDTH - (1 << read_size_reg));
+wire [WORD_WIDTH-1:0] rd_lane_mask =
+    rd_lane_span << read_addr_reg[WORD_ADDR_BITS-1:0];
+// Writes follow the same lane rule: WSTRB[i] is byte lane i of the aligned
+// DATA_WIDTH/8-byte word containing AWADDR (a beat's byte address is
+// (AWADDR & ~(WORD_ADDR_BITS ones)) + i).
+wire [VALID_ADDR_WIDTH-1:0] write_addr_word =
+    {write_addr_valid[VALID_ADDR_WIDTH-1:WORD_ADDR_BITS], {WORD_ADDR_BITS{1'b0}}};
 
 assign s_axi_awready = s_axi_awready_reg;
 assign s_axi_wready = s_axi_wready_reg;
@@ -270,7 +291,7 @@ always @(posedge clk) begin
 
     for (i = 0; i < WORD_WIDTH; i = i + 1) begin
         if (mem_wr_en & s_axi_wstrb[i]) begin
-            mem[write_addr_valid + i] <= s_axi_wdata[WORD_SIZE*i +: WORD_SIZE];
+            mem[write_addr_word + i] <= s_axi_wdata[WORD_SIZE*i +: WORD_SIZE];
         end
     end
 
@@ -356,7 +377,10 @@ always @(posedge clk) begin
 
     if (mem_rd_en) begin
         for (i = 0; i < WORD_WIDTH; i = i + 1) begin
-                s_axi_rdata_reg[WORD_SIZE*i +: WORD_SIZE] <= mem[read_addr_valid + i];
+            if (rd_lane_mask[i])
+                s_axi_rdata_reg[WORD_SIZE*i +: WORD_SIZE] <= mem[read_addr_word + i];
+            else
+                s_axi_rdata_reg[WORD_SIZE*i +: WORD_SIZE] <= {WORD_SIZE{1'b0}};
         end
     end
 
