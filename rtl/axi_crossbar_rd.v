@@ -368,6 +368,24 @@ generate
         assign s_cpl_id = m_axi_rid_mux;
         assign s_cpl_valid = m_axi_rvalid_mux && m_axi_rready_mux && m_axi_rlast_mux;
 
+`ifdef RICKIII_XBAUDIT
+        // BIT218-XBAUDIT: the R-completion grant state per S port — the
+        // memcsim wedge loses ONE CPU read after the shim completed it
+        // (all shim counters balanced); r_select (the returned RID's
+        // prefix) routes the beat, a wrong prefix = a phantom consumed by
+        // an idle S port.  Print grant changes + completions.
+        reg [M_COUNT_P1-1:0] dbg_r_grant_q = '0;
+        always @(posedge clk) begin
+            dbg_r_grant_q <= r_grant;
+            if (r_grant !== dbg_r_grant_q)
+                $display("[XB-G] t=%0t S%0d grant=%b gv=%b enc=%0d",
+                         $time, m, r_grant, r_grant_valid, r_grant_encoded);
+            if (s_cpl_valid)
+                $display("[XB-CPL] t=%0t S%0d cpl_id=%h data=%h",
+                         $time, m, s_cpl_id, m_axi_rdata_mux);
+        end
+`endif
+
         // S side register
         axi_register_rd #(
             .DATA_WIDTH(DATA_WIDTH),
@@ -495,6 +513,16 @@ generate
 
         assign trans_start = s_axi_arvalid_mux && s_axi_arready_mux && a_grant_valid;
 
+`ifdef RICKIII_XBAUDIT
+        // BIT218-XBAUDIT: every AR issued to M n — the address/size/id of
+        // what the fabric actually sends to each leaf.
+        always @(posedge clk)
+          if (trans_start)
+            $display("[XB-AR] t=%0t M%0d addr=%h id=%h size=%0d len=%0d",
+                     $time, n, s_axi_araddr_mux, s_axi_arid_mux,
+                     s_axi_arsize_mux, s_axi_arlen_mux);
+`endif
+
         // read response forwarding
         wire [CL_S_COUNT-1:0] r_select = m_axi_rid[n*M_ID_WIDTH +: M_ID_WIDTH] >> S_ID_WIDTH;
 
@@ -502,6 +530,17 @@ generate
         assign int_m_axi_rready[n] = int_axi_rready[r_select*M_COUNT+n];
 
         assign trans_complete = int_m_axi_rvalid[n] && int_m_axi_rready[n] && int_m_axi_rlast[n];
+
+`ifdef RICKIII_XBAUDIT
+        // BIT218-XBAUDIT: every R consumed at M n — r_select is the S port
+        // the beat routes to (from the returned RID's prefix); a beat whose
+        // prefix points at an idle S port is swallowed there.
+        always @(posedge clk)
+          if (int_m_axi_rvalid[n] && int_m_axi_rready[n])
+            $display("[XB-R] t=%0t M%0d r_select=%0d rid=%h last=%b",
+                     $time, n, r_select,
+                     m_axi_rid[n*M_ID_WIDTH +: M_ID_WIDTH], int_m_axi_rlast[n]);
+`endif
 
         // M side register
         axi_register_rd #(

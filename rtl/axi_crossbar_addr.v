@@ -401,9 +401,19 @@ always @(posedge clk) begin
         m_wc_valid_reg <= m_wc_valid_next;
         m_rc_valid_reg <= m_rc_valid_next;
 
-        if (trans_start && !trans_complete) begin
+        // The global in-flight counter MUST stay consistent with the sum of
+        // the per-thread counters.  Drive it from the SAME gated per-thread
+        // credit/debit the threads use, not from the raw trans_start /
+        // trans_complete.  raw trans_complete (= s_cpl_valid) can return a
+        // completion whose id matches NO active thread (thread_cpl_match=0),
+        // which debits the raw path but never any thread -> global climbs
+        // past S_ACCEPT while threads stay at 0, trans_limit wedges and the
+        // decoder refuses every new AW (deadlock).  Gating both directions on
+        // |thread_trans_start / |thread_trans_complete keeps global ==
+        // sum(thread_count_reg), so trans_limit can never latch >= S_ACCEPT.
+        if (|thread_trans_start && !(|thread_trans_complete)) begin
             trans_count_reg <= trans_count_reg + 1;
-        end else if (!trans_start && trans_complete) begin
+        end else if (!(|thread_trans_start) && (|thread_trans_complete)) begin
             trans_count_reg <= trans_count_reg - 1;
         end
     end
@@ -412,6 +422,20 @@ always @(posedge clk) begin
     m_select_reg <= m_select_next;
     m_decerr_reg <= m_decerr_next;
 end
+
+`ifdef RICKIII_XBAUDIT
+    // BIT218-XBAUDIT: admission + completion audit for this S port.  A
+    // completion whose id matches NO active thread (match=0) is the leak —
+    // the thread slot never releases and the S port wedges.
+    always @(posedge clk) begin
+        if (trans_start && !trans_complete)
+            $display("[XBA] t=%0t S%0d WC=%0d admit m=%0d id=%h",
+                     $time, S, WC_OUTPUT, m_select_next, s_axi_aid);
+        if (trans_complete)
+            $display("[XBA] t=%0t S%0d WC=%0d cpl id=%h tmatch=%b",
+                     $time, S, WC_OUTPUT, s_cpl_id, |thread_cpl_match);
+    end
+`endif
 
 endmodule
 
